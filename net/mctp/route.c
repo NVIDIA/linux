@@ -222,7 +222,7 @@ static int mctp_nf_egress_check(struct sk_buff **pskb, struct mctp_dev *mdev,
 /* route output callbacks */
 static int mctp_dst_discard(struct mctp_dst *dst, struct sk_buff *skb)
 {
-	kfree_skb(skb);
+	kfree_skb_list(skb);
 	return 0;
 }
 
@@ -677,7 +677,7 @@ static void mctp_report_rx_reassembly_error(struct mctp_sk_key *key,
 	spin_lock_irqsave(&key->lock, *flags);
 }
 
-static int mctp_dst_input(struct mctp_dst *dst, struct sk_buff *skb)
+static int mctp_dst_input_one(struct mctp_dst *dst, struct sk_buff *skb)
 {
 	struct mctp_sk_key *key, *any_key = NULL;
 	struct net *net = dev_net(skb->dev);
@@ -909,68 +909,105 @@ out:
 	return rc;
 }
 
-static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *skb)
+static int mctp_dst_input(struct mctp_dst *dst, struct sk_buff *skb)
 {
-	char daddr_buf[MAX_ADDR_LEN];
-	char *daddr = NULL;
-	bool is_batched;
-	int rc;
+	struct sk_buff *next;
+	bool any_ok = false;
+	int tmp, rc = 0;
 
-	/* Batched SKBs have a marker protocol; skip MTU check for them */
-	is_batched = (skb->protocol == htons(ETH_P_MCTP | 0x8000));
+	while (skb) {
+		next = skb->next;
+		skb_mark_not_on_list(skb);
 
-	if (!is_batched) {
-		skb->protocol = htons(ETH_P_MCTP);
-		skb->pkt_type = PACKET_OUTGOING;
-		skb->dev = dst->dev->dev;
-
-		if (skb->len > dst->mtu) {
-			kfree_skb(skb);
-			return -EMSGSIZE;
+		tmp = mctp_dst_input_one(dst, skb);
+		if (tmp && !rc) {
+			rc = tmp;
+		} else {
+			any_ok = true;
 		}
-	} else {
-		skb->pkt_type = PACKET_OUTGOING;
-		skb->dev = dst->dev->dev;
+
+		skb = next;
 	}
+
+	return any_ok ? 0 : rc;
+}
+
+static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
+{
+	struct net_device *dev = dst->dev->dev;
+	char daddr_buf[MAX_ADDR_LEN];
+	struct sk_buff *skb, **tailp;
+	char *daddr = NULL;
+	int nf_rc, rc;
 
 	/* direct route; use the hwaddr we stashed in sendmsg */
 	if (dst->halen) {
-		if (dst->halen != skb->dev->addr_len) {
-			/* sanity check, sendmsg should have already caught this */
-			kfree_skb(skb);
-			return -EMSGSIZE;
+		if (dst->halen != dev->addr_len) {
+			/* sanity check, sendmsg should have already
+			 * caught this
+			 */
+			rc = -EMSGSIZE;
+			goto err_free;
 		}
 		daddr = dst->haddr;
 	} else {
 		/* If lookup fails let the device handle daddr==NULL */
-		if (mctp_neigh_lookup(dst->dev, dst->nexthop, daddr_buf) == 0)
+		if (mctp_neigh_lookup(dst->dev, dst->nexthop,
+				      daddr_buf) == 0)
 			daddr = daddr_buf;
 	}
 
-	rc = dev_hard_header(skb, skb->dev, ntohs(skb->protocol),
-			     daddr, skb->dev->dev_addr, skb->len);
-	if (rc < 0) {
-		kfree_skb(skb);
-		return -EHOSTUNREACH;
+	for (skb = head; skb; skb = skb->next) {
+		if (skb->len > dst->mtu) {
+			rc = -EMSGSIZE;
+			goto err_free;
+		}
+
+		skb->protocol = htons(ETH_P_MCTP);
+		skb->pkt_type = PACKET_OUTGOING;
+		skb->dev = dev;
+
+		rc = dev_hard_header(skb, dev, ntohs(skb->protocol),
+				     daddr, dev->dev_addr, skb->len);
+		if (rc < 0) {
+			rc = -EHOSTUNREACH;
+			goto err_free;
+		}
+
+		mctp_flow_prepare_output(skb, dst->dev);
 	}
 
-	mctp_flow_prepare_output(skb, dst->dev);
+	/* netfilter may drop individual packets; relink the survivors */
+	nf_rc = 0;
+	skb = head;
+	head = NULL;
+	tailp = &head;
+	while (skb) {
+		struct sk_buff *next = skb->next;
+		int nf;
 
-	if (!is_batched) {
-		struct mctp_hdr *hdr = mctp_hdr(skb);
-
-		rc = mctp_nf_egress_check(&skb, dst->dev, hdr);
-		if (!skb)
-			return rc;
-		if (rc)
-			return rc;
+		skb_mark_not_on_list(skb);
+		nf = mctp_nf_egress_check(&skb, dst->dev, mctp_hdr(skb));
+		if (nf && !nf_rc)
+			nf_rc = nf;
+		if (skb && !nf) {
+			trace_mctp_route_output(skb, skb->dev);
+			*tailp = skb;
+			tailp = &skb->next;
+		}
+		skb = next;
 	}
+	if (!head)
+		return nf_rc;
 
-	trace_mctp_route_output(skb, skb->dev);
-	rc = dev_queue_xmit(skb);
+	rc = dev_queue_xmit(head);
 	if (rc)
 		rc = net_xmit_errno(rc);
 
+	return rc;
+
+err_free:
+	kfree_skb_list(head);
 	return rc;
 }
 
@@ -1456,165 +1493,52 @@ static int mctp_route_lookup_null(struct net *net, struct net_device *dev,
 	return rc;
 }
 
-/* Fragment and batch: pack multiple fragments into a single SKB with space
- * for transport headers. The transport driver fills in headers and sends
- * the entire batch as one transfer. May send multiple batches for large
- * messages.
+/* Given a MCTP message in @skb, fragments into mtu-sized MCTP packet
+ * skbs, represented a skb list.
+ *
+ * On error, will have freed @skb (and any intermediate packets that
+ * may have beencreated).
  */
-static int mctp_do_fragment_route_batch(struct mctp_dst *dst,
-					struct sk_buff *skb, unsigned int mtu,
-					u8 tag, unsigned int batch_hdr_len,
-					unsigned int batch_max_xfer)
+static int mctp_fragment(struct sk_buff *skb, unsigned int mtu, u8 tag)
 {
 	const unsigned int hlen = sizeof(struct mctp_hdr);
-	struct mctp_hdr *hdr, *hdr2;
-	struct mctp_skb_cb *cb;
-	struct sk_buff *batch_skb;
 	unsigned int pos, size, headroom;
-	unsigned int total_len, num_frags;
-	unsigned int skb_pos;
-	u8 *batch_data;
-	u8 seq;
-	int rc;
-
-	hdr = mctp_hdr(skb);
-	seq = 0;
-	headroom = skb_headroom(skb);
-
-	skb_pull(skb, hlen);
-
-	skb_pos = 0;
-	rc = 0;
-
-	while (skb_pos < skb->len) {
-		total_len = 0;
-		num_frags = 0;
-		for (pos = skb_pos; pos < skb->len;) {
-			size = min(mtu - hlen, skb->len - pos);
-			total_len += batch_hdr_len + hlen + size;
-			num_frags++;
-			pos += size;
-
-			if (total_len + batch_hdr_len + hlen + 1 >
-			    batch_max_xfer)
-				break;
-		}
-
-		batch_skb = alloc_skb(headroom + total_len, GFP_KERNEL);
-		if (!batch_skb) {
-			kfree_skb(skb);
-			return -ENOMEM;
-		}
-
-		batch_skb->protocol = htons(ETH_P_MCTP | 0x8000);
-		batch_skb->priority = skb->priority;
-		batch_skb->dev = skb->dev;
-		memcpy(batch_skb->cb, skb->cb, sizeof(batch_skb->cb));
-
-		if (skb->sk)
-			skb_set_owner_w(batch_skb, skb->sk);
-
-		skb_reserve(batch_skb, headroom);
-		skb_reset_network_header(batch_skb);
-		batch_data = skb_put(batch_skb, total_len);
-
-		cb = mctp_cb(batch_skb);
-		cb->net = mctp_cb(skb)->net;
-
-		skb_ext_copy(batch_skb, skb);
-
-		pos = skb_pos;
-		while (num_frags--) {
-			unsigned int pkt_len;
-			bool is_last;
-			void *transport_hdr;
-
-			size = min(mtu - hlen, skb->len - pos);
-			is_last = (pos + size >= skb->len);
-			pkt_len = batch_hdr_len + hlen + size;
-
-			transport_hdr = batch_data;
-			batch_data += batch_hdr_len;
-
-			hdr2 = (struct mctp_hdr *)batch_data;
-			hdr2->ver = hdr->ver;
-			hdr2->dest = hdr->dest;
-			hdr2->src = hdr->src;
-			hdr2->flags_seq_tag = tag &
-				(MCTP_HDR_TAG_MASK | MCTP_HDR_FLAG_TO);
-
-			if (skb_pos == 0 && pos == 0)
-				hdr2->flags_seq_tag |= MCTP_HDR_FLAG_SOM;
-			if (is_last)
-				hdr2->flags_seq_tag |= MCTP_HDR_FLAG_EOM;
-
-			hdr2->flags_seq_tag |= seq << MCTP_HDR_SEQ_SHIFT;
-
-			skb_copy_bits(skb, pos, batch_data + hlen, size);
-
-			if (dst->dev->ops && dst->dev->ops->fill_batch_hdr)
-				dst->dev->ops->fill_batch_hdr(transport_hdr,
-							      pkt_len);
-
-			batch_data += hlen + size;
-			seq = (seq + 1) & MCTP_HDR_SEQ_MASK;
-			pos += size;
-		}
-
-		skb_pos = pos;
-
-		rc = dst->output(dst, batch_skb);
-		if (rc) {
-			rc = net_xmit_errno(rc);
-			break;
-		}
-	}
-
-	consume_skb(skb);
-	return rc;
-}
-
-static int mctp_do_fragment_route(struct mctp_dst *dst, struct sk_buff *skb,
-				  unsigned int mtu, u8 tag)
-{
-	const unsigned int hlen = sizeof(struct mctp_hdr);
+	struct sk_buff *skb2, **tailp;
 	struct mctp_hdr *hdr, *hdr2;
-	unsigned int pos, size, headroom;
-	struct sk_buff *skb2;
 	int rc;
 	u8 seq;
 
 	hdr = mctp_hdr(skb);
-	seq = 0;
 	rc = 0;
+	tailp = NULL;
 
 	if (mtu < hlen + 1) {
 		kfree_skb(skb);
 		return -EMSGSIZE;
 	}
 
-	/* If batching is supported, use the batch path */
-	if (dst->dev && dst->dev->tx_batching_enabled &&
-	    dst->dev->tx_batch_hdr_len && dst->dev->tx_batch_max_xfer) {
-		return mctp_do_fragment_route_batch(dst, skb, mtu, tag,
-						    dst->dev->tx_batch_hdr_len,
-						    dst->dev->tx_batch_max_xfer);
-	}
-
 	/* keep same headroom as the original skb */
 	headroom = skb_headroom(skb);
 
-	/* we've got the header */
-	skb_pull(skb, hlen);
+	hdr->flags_seq_tag = MCTP_HDR_FLAG_SOM |
+		(tag & (MCTP_HDR_TAG_MASK | MCTP_HDR_FLAG_TO));
 
-	for (pos = 0; pos < skb->len;) {
+	if (skb->len <= mtu) {
+		hdr->flags_seq_tag |= MCTP_HDR_FLAG_EOM;
+		return 0;
+	}
+
+	seq = 1;
+	tailp = &skb->next;
+
+	for (pos = mtu; pos < skb->len;) {
 		/* size of message payload */
 		size = min(mtu - hlen, skb->len - pos);
 
 		skb2 = alloc_skb(headroom + hlen + size, GFP_KERNEL);
 		if (!skb2) {
 			rc = -ENOMEM;
-			break;
+			goto err;
 		}
 
 		/* generic skb copy */
@@ -1654,16 +1578,18 @@ static int mctp_do_fragment_route(struct mctp_dst *dst, struct sk_buff *skb,
 		/* we need to copy the extensions, for MCTP flow data */
 		skb_ext_copy(skb2, skb);
 
-		/* do route */
-		rc = dst->output(dst, skb2);
-		if (rc)
-			break;
+		*tailp = skb2;
+		tailp = &skb2->next;
 
 		seq = (seq + 1) & MCTP_HDR_SEQ_MASK;
 		pos += size;
 	}
 
-	consume_skb(skb);
+	skb_trim(skb, mtu);
+	return 0;
+
+err:
+	kfree_skb_list(skb);
 	return rc;
 }
 
@@ -1751,7 +1677,6 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 	skb_reset_transport_header(skb);
 	skb_push(skb, sizeof(struct mctp_hdr));
 	skb_reset_network_header(skb);
-	skb->dev = dst->dev->dev;
 
 	/* set up common header fields */
 	hdr = mctp_hdr(skb);
@@ -1762,7 +1687,7 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 	mtu = dst->mtu;
 
 	/* Save length before transmit — dst->output() and
-	 * mctp_do_fragment_route() consume the skb, making skb->len invalid
+	 * mctp_fragment()/output consume the skb, making skb->len invalid
 	 * afterward.
 	 */
 	pkt_len = skb->len;
@@ -1771,11 +1696,20 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 	if (skb->len + sizeof(struct mctp_hdr) <= mtu) {
 		hdr->flags_seq_tag = MCTP_HDR_FLAG_SOM |
 			MCTP_HDR_FLAG_EOM | tag;
-		rc = dst->output(dst, skb);
 	} else {
-		rc = mctp_do_fragment_route(dst, skb, mtu, tag);
+		rc = mctp_fragment(skb, mtu, tag);
+		if (rc) {
+			/* mctp_fragment() has freed the skb */
+			skb = NULL;
+			goto out_stats;
+		}
 	}
 
+	/* route output functions consume the skb, even on error */
+	rc = dst->output(dst, skb);
+	skb = NULL;
+
+out_stats:
 	/* Per-socket TX statistics based on transmission result */
 	if (rc == 0) {
 		mctp_sock_stat_tx(sk, sock_net(sk), pkt_len);
@@ -1792,8 +1726,7 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 		mctp_sock_stat_tx_error(sk, sock_net(sk), reason);
 	}
 
-	/* route output functions consume the skb, even on error */
-	skb = NULL;
+	return rc;
 
 out_release:
 	kfree_skb(skb);
