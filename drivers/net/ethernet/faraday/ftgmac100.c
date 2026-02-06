@@ -2585,7 +2585,6 @@ static void ftgmac100_remove(struct platform_device *pdev)
 	iounmap(priv->base);
 	release_resource(priv->res);
 
-	netif_napi_del(&priv->napi);
 	free_netdev(netdev);
 }
 
