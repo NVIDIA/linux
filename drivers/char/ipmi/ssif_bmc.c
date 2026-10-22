@@ -148,6 +148,8 @@ struct ssif_bmc_ctx {
 	bool wr_tolerance;
 	/* bus has slave-event-nack: refuse early reads, never hide the address */
 	bool bus_nack;
+	/* request with userspace, no response staged yet */
+	bool busy;
 };
 
 static ssize_t ssif_timeout_show(struct device *dev,
@@ -406,16 +408,17 @@ static ssize_t ssif_bmc_write(struct file *file, const char __user *buf, size_t 
 	now = ktime_get();
 	delta = ktime_sub(now, ssif_bmc->msg_time);
 	timer = ktime_to_ms(delta);
-	if (timer > (s64)(ssif_bmc->timeout)) {
+	/* a response that comes after the timer expired is dropped like a late one */
+	if (timer > (s64)(ssif_bmc->timeout) || !timer_delete(&ssif_bmc->response_timer)) {
 		spin_unlock_irqrestore(&ssif_bmc->lock_wr, flags);
 		return -EPERM;
 	}
 
 	memcpy(&ssif_bmc->response, &msg, count);
 	ssif_bmc->is_singlepart_read = (msg.header.len <= MAX_PAYLOAD_PER_TRANSACTION);
+	ssif_bmc->busy = false;
 	spin_unlock_irqrestore(&ssif_bmc->lock_wr, flags);
 
-	timer_delete_sync(&ssif_bmc->response_timer);
 	spin_lock_irqsave(&ssif_bmc->lock_addr_reg, flags);
 	if (!ssif_bmc->bus_nack)
 		enable_ast2600_slave(ssif_bmc->client);
@@ -530,6 +533,7 @@ static void handle_request(struct ssif_bmc_ctx *ssif_bmc)
 		spin_lock_irqsave(&ssif_bmc->lock_wr, flags);
 		memset(&ssif_bmc->response, 0, sizeof(struct ipmi_ssif_msg_header));
 		ssif_bmc->msg_time = ktime_get();
+		ssif_bmc->busy = true;
 		spin_unlock_irqrestore(&ssif_bmc->lock_wr, flags);
 		wake_up_all(&ssif_bmc->wait_queue_rd);
 	}
@@ -906,9 +910,17 @@ static int on_read_processed_event(struct ssif_bmc_ctx *ssif_bmc, u8 *val)
 
 static int on_write_requested_event(struct ssif_bmc_ctx *ssif_bmc, u8 *val)
 {
+	unsigned long flags;
+	int rc = 0;
+
 	if (ssif_bmc->state == SSIF_READY || ssif_bmc->state == SSIF_SMBUS_CMD) {
 		ssif_bmc->state = SSIF_START;
 		ssif_bmc->wr_tolerance = true;
+		/* no response staged: let the bus driver NACK so the host retries */
+		spin_lock_irqsave(&ssif_bmc->lock_wr, flags);
+		if (ssif_bmc->bus_nack && ssif_bmc->busy && !ssif_bmc->aborting)
+			rc = -EBUSY;
+		spin_unlock_irqrestore(&ssif_bmc->lock_wr, flags);
 
 	} else if (ssif_bmc->state == SSIF_START ||
 		   ssif_bmc->state == SSIF_REQ_RECVING ||
@@ -933,7 +945,7 @@ static int on_write_requested_event(struct ssif_bmc_ctx *ssif_bmc, u8 *val)
 
 	ssif_bmc->msg_idx = 0;
 	ssif_bmc->part_buf.address = *val;
-	return 0;
+	return rc;
 }
 
 static int on_write_received_event(struct ssif_bmc_ctx *ssif_bmc, u8 *val)
@@ -1077,6 +1089,19 @@ static void retry_timeout(struct timer_list *t)
 {
 	struct ssif_bmc_ctx *ssif_bmc = container_of(t, struct ssif_bmc_ctx, response_timer);
 	unsigned long flags;
+	bool staged;
+
+	spin_lock_irqsave(&ssif_bmc->lock_wr, flags);
+	staged = ssif_bmc->response.header.len != 0;
+	if (!staged) {
+		ssif_bmc->busy = false;
+		/* bus-nack: stop refusing the host; drop its reads until the next write start */
+		if (ssif_bmc->bus_nack)
+			ssif_bmc->aborting = true;
+	}
+	spin_unlock_irqrestore(&ssif_bmc->lock_wr, flags);
+	if (staged)
+		return;
 
 	if (ssif_bmc->bus_nack) {
 		dev_warn(&ssif_bmc->client->dev, "Userspace did not respond in time\n");
@@ -1229,6 +1254,7 @@ static void ssif_bmc_remove(struct i2c_client *client)
 	unregister_ast2600_ara(ssif_bmc->ara);
 	kfifo_free(&ssif_bmc->fifo);
 	i2c_slave_unregister(client);
+	timer_delete_sync(&ssif_bmc->response_timer);
 	misc_deregister(&ssif_bmc->miscdev);
 #ifdef CONFIG_SEPARATE_SSIF_POSTCODES
 	kfifo_free(&ssif_bmc->fifo_post);

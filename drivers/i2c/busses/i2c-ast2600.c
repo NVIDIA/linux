@@ -391,6 +391,8 @@ struct ast2600_i2c_bus {
 	void (*target_byte_irq)(struct ast2600_i2c_bus *i2c_bus, u32 isr);
 	/* DT slave-event-nack: honor i2c_slave_event() errno, stage no TX byte */
 	bool target_event_nack;
+	/* next received byte is to be NACKed: backend returned -EBUSY */
+	bool target_nak_armed;
 #endif
 	/* Manual tCK* and HDDAT setting for the ICC04 register
 	 * ICC04[11:10]: Hold Time of Master/Slave Data
@@ -708,6 +710,7 @@ static void ast2600_i2c_target_packet_buff_timeout_handler(struct ast2600_i2c_bu
 	if (i2c_bus->target)
 		i2c_slave_event(i2c_bus->target, I2C_SLAVE_STOP, &value);
 	i2c_bus->target_operate = 0;
+	i2c_bus->target_nak_armed = false;
 }
 
 /* Software watchdog timer handler for target operations */
@@ -1868,6 +1871,21 @@ static void ast2600_i2c_target_packet_buff_irq(struct ast2600_i2c_bus *i2c_bus, 
 			  jiffies + msecs_to_jiffies(i2c_bus->target_wdt_timeout_ms));
 	}
 
+	/* the byte armed for NACK (backend busy) came in: report STOP without it, re-arm */
+	if (i2c_bus->target_nak_armed && (sts & AST2600_I2CS_RX_DONE_NAK)) {
+		i2c_bus->target_nak_armed = false;
+		timer_delete(&i2c_bus->target_wdt_timer);
+		i2c_bus->target_operate = 0;
+		i2c_slave_event(i2c_bus->target, I2C_SLAVE_STOP, &value);
+		/* workaround for avoid next start with len != 0 */
+		writel(BIT(0), i2c_bus->reg_base + AST2600_I2CC_BUFF_CTRL);
+		cmd = TARGET_TRIGGER_CMD;
+		goto rearm;
+	}
+	/* a STOP ends the previous transaction; the switch may re-arm for a new one */
+	if (sts & AST2600_I2CS_STOP)
+		i2c_bus->target_nak_armed = false;
+
 	switch (sts) {
 	case AST2600_I2CS_SLAVE_PENDING | AST2600_I2CS_WAIT_RX_DMA |
 		 AST2600_I2CS_SLAVE_MATCH | AST2600_I2CS_RX_DONE | AST2600_I2CS_STOP:
@@ -1883,7 +1901,7 @@ static void ast2600_i2c_target_packet_buff_irq(struct ast2600_i2c_bus *i2c_bus, 
 		 AST2600_I2CS_WAIT_RX_DMA | AST2600_I2CS_SLAVE_MATCH | AST2600_I2CS_RX_DONE:
 	case AST2600_I2CS_WAIT_RX_DMA | AST2600_I2CS_SLAVE_MATCH | AST2600_I2CS_RX_DONE:
 	case AST2600_I2CS_WAIT_RX_DMA | AST2600_I2CS_SLAVE_MATCH:
-		i2c_slave_event(i2c_bus->target, I2C_SLAVE_WRITE_REQUESTED, &value);
+		ret = i2c_slave_event(i2c_bus->target, I2C_SLAVE_WRITE_REQUESTED, &value);
 		cmd = TARGET_TRIGGER_CMD;
 		if (sts & AST2600_I2CS_RX_DONE) {
 			target_rx_len = AST2600_I2CC_GET_RX_BUF_LEN(readl(i2c_bus->reg_base +
@@ -1892,6 +1910,14 @@ static void ast2600_i2c_target_packet_buff_irq(struct ast2600_i2c_bus *i2c_bus, 
 				value = readb(i2c_bus->buf_base + 0x10 + i);
 				i2c_slave_event(i2c_bus->target, I2C_SLAVE_WRITE_RECEIVED, &value);
 			}
+		} else if (i2c_bus->target_event_nack && ret == -EBUSY) {
+			/* backend busy: NACK the next byte so the controller retries */
+			i2c_bus->target_nak_armed = true;
+			writel(AST2600_I2CC_SET_RX_BUF_LEN(1),
+			       i2c_bus->reg_base + AST2600_I2CC_BUFF_CTRL);
+			cmd = TARGET_TRIGGER_CMD | AST2600_I2CS_RX_BUFF_EN |
+			      AST2600_I2CS_RX_CMD_LAST;
+			break;
 		}
 		if (readl(i2c_bus->reg_base + AST2600_I2CS_CMD_STS) & AST2600_I2CS_RX_BUFF_EN)
 			cmd = 0;
@@ -2054,6 +2080,7 @@ static void ast2600_i2c_target_packet_buff_irq(struct ast2600_i2c_bus *i2c_bus, 
 		break;
 	}
 
+rearm:
 	if (cmd)
 		writel(cmd, i2c_bus->reg_base + AST2600_I2CS_CMD_STS);
 	writel(AST2600_I2CS_PKT_DONE, i2c_bus->reg_base + AST2600_I2CS_ISR);
