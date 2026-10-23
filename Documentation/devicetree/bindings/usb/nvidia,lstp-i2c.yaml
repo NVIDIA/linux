@@ -12,9 +12,11 @@ description: |
   describe I2C peripherals on the bus and are auto-enumerated by the
   I2C core at probe time.
 
-  Bus numbering is controlled via standard DT aliases (e.g.
-  i2c20 = &channel_label).  Without an alias the I2C core assigns a
-  dynamic bus number.
+  Bus numbering is controlled via nvidia,bus-number or standard DT
+  aliases (e.g. i2c20 = &channel_label).  Without either the I2C core
+  assigns a dynamic bus number.  Channel nodes added by a runtime
+  overlay must use nvidia,bus-number, since the kernel only reads
+  /aliases at boot.
 
 properties:
   compatible:
@@ -35,6 +37,15 @@ properties:
       I2C bus clock frequency in Hz.  Reserved for future use.
       Common values: 100000 (standard), 400000 (fast).
     default: 100000
+
+  nvidia,bus-number:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xfffff
+    description: |
+      Requested Linux I2C bus number.  Takes precedence over an i2c alias.
+      If the number is already in use the driver falls back to the i2c
+      alias, then to a dynamic bus number.  Do not combine with an i2c
+      alias for the same node.
 
 patternProperties:
   "^[a-zA-Z][a-zA-Z0-9,-]*@[0-9a-f]+$":
@@ -72,4 +83,14 @@ examples:
             compatible = "ti,tmp102";
             reg = <0x48>;
         };
+    };
+
+  - |
+    /* Fixed bus number, e.g. for a channel added by a runtime overlay */
+    channel@3 {
+        compatible = "nvidia,lstp-i2c";
+        reg = <3>;
+        nvidia,bus-number = <73>;
+        #address-cells = <1>;
+        #size-cells = <0>;
     };

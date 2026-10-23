@@ -16,6 +16,8 @@
 
 #include <linux/i2c.h>
 #include <linux/err.h>
+#include <linux/kdev_t.h>
+#include <linux/of.h>
 #include <linux/overflow.h>
 #include <linux/version.h>
 
@@ -709,12 +711,81 @@ static int lstp_i2c_init(struct lstp_channel *ch, const struct lstp_channel_init
 }
 
 /**
+ * lstp_i2c_del_adapter() - Devres callback to unregister a numbered I2C adapter.
+ * @data: Pointer to i2c_adapter
+ */
+static void lstp_i2c_del_adapter(void *data)
+{
+	i2c_del_adapter(data);
+}
+
+/**
+ * lstp_i2c_add_adapter() - Register adapter, honoring "nvidia,bus-number".
+ * @ch:   LSTP channel owning the adapter
+ * @adap: I2C adapter to register
+ *
+ * Channel nodes added by a runtime DT overlay cannot use /aliases, since the
+ * OF alias table is only built at boot. "nvidia,bus-number" requests a fixed
+ * bus number instead. If that number is already taken, fall back to the
+ * I2C core's alias/dynamic assignment, unless an i2c alias requests the
+ * same number, in which case the fallback could only fail again.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+static int lstp_i2c_add_adapter(struct lstp_channel *ch, struct i2c_adapter *adap)
+{
+	struct i2c_adapter *taken;
+	u32 nr;
+	int ret;
+
+	if (fwnode_property_read_u32(ch->fwnode, "nvidia,bus-number", &nr))
+		return devm_i2c_add_adapter(ch->dev, adap);
+
+	if (nr > MINORMASK) {
+		dev_warn(ch->dev, "%s: ch_%d: Invalid nvidia,bus-number %u, using dynamic\n",
+			 __func__, ch->ch_id, nr);
+		return devm_i2c_add_adapter(ch->dev, adap);
+	}
+
+	/*
+	 * i2c_add_numbered_adapter() WARNs when the number is taken, so check
+	 * first. A racing registration of the same number still WARNs but takes
+	 * the same -EBUSY fallback below.
+	 */
+	taken = i2c_get_adapter(nr);
+	if (taken) {
+		i2c_put_adapter(taken);
+		ret = -EBUSY;
+	} else {
+		adap->nr = nr;
+		ret = i2c_add_numbered_adapter(adap);
+	}
+	if (ret == -EBUSY) {
+		/* i2c_add_adapter() would retry the same number via the alias. */
+		if (of_alias_get_id(to_of_node(ch->fwnode), "i2c") == (int)nr) {
+			dev_err(ch->dev,
+				"%s: ch_%d: i2c-%u busy and i2c alias requests the same number, no fallback\n",
+				__func__, ch->ch_id, nr);
+			return ret;
+		}
+		dev_warn(ch->dev, "%s: ch_%d: i2c-%u busy, falling back to alias/dynamic bus number\n",
+			 __func__, ch->ch_id, nr);
+		return devm_i2c_add_adapter(ch->dev, adap);
+	}
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(ch->dev, lstp_i2c_del_adapter, adap);
+}
+
+/**
  * lstp_i2c_start() - Register I2C adapter with Linux I2C core.
  * @ch: LSTP channel with initialized adapter (from lstp_i2c_init)
  *
- * When the adapter's firmware node is set (from lstp_i2c_init), the
- * I2C core resolves bus numbers via aliases and auto-enumerates child
- * devices from firmware (DT or ACPI) child nodes.
+ * When the adapter's firmware node is set (from lstp_i2c_init), the bus
+ * number comes from "nvidia,bus-number" or an i2c alias (dynamic otherwise),
+ * and the I2C core auto-enumerates child devices from firmware (DT or ACPI)
+ * child nodes.
  *
  * Return: 0 on success, negative errno on failure.
  */
@@ -729,7 +800,7 @@ static int lstp_i2c_start(struct lstp_channel *ch)
 		return -EINVAL;
 	}
 
-	ret = devm_i2c_add_adapter(ch->dev, adap);
+	ret = lstp_i2c_add_adapter(ch, adap);
 	if (ret) {
 		dev_err(ch->dev, "%s: ch_%d: Could not register I2C adapter (%pe)\n", __func__,
 			ch->ch_id, ERR_PTR(ret));
@@ -738,7 +809,8 @@ static int lstp_i2c_start(struct lstp_channel *ch)
 
 	deprecated_lstp_channel_publish_child_dev(ch, &adap->dev);
 
-	dev_info(ch->dev, "%s: ch_%d: Started as %s\n", __func__, ch->ch_id, adap->name);
+	dev_info(ch->dev, "%s: ch_%d: Started as %s (i2c-%d)\n", __func__, ch->ch_id, adap->name,
+		 adap->nr);
 	return 0;
 }
 
