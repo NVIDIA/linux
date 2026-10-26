@@ -2391,6 +2391,7 @@ int lstp_requestv(struct lstp_channel *ch, u8 cmd, const struct kvec *vecs, size
 static const struct usb_device_id lstp_id_table[] = {
 	{ USB_VENDOR_AND_INTERFACE_INFO(0x0955, 0xFF, 0x3F, LSTP_VERSION) },
 	{ USB_VENDOR_AND_INTERFACE_INFO(0x0424, 0xFF, 0x3F, LSTP_VERSION) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x174c, 0x2214, 0xFF, 0x3F, LSTP_VERSION) },
 	{}
 };
 MODULE_DEVICE_TABLE(usb, lstp_id_table);
