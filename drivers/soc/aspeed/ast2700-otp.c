@@ -488,7 +488,7 @@ static int aspeed_otp_ecc_en(struct aspeed_otp *ctx)
 
 	ctx->gbl_ecc_en = 1;
 end:
-	otp_lock(dev);
+	/* otp_lock(dev); see comment on otp_lock() */
 
 	return ret;
 }
