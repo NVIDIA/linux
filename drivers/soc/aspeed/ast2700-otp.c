@@ -3,6 +3,7 @@
  * Copyright 2024 Aspeed Technology Inc.
  */
 
+#include <linux/bitfield.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
@@ -117,6 +118,9 @@ static DEFINE_SPINLOCK(otp_state_lock);
 #define OTP_PMC				0x400
 #define OTP_DAP				0x500
 
+#define OTP_DAP_RQ			0x530
+#define OTP_DAP_RQ_VOLT_MASK		GENMASK(11, 8)
+#define OTP_DAP_RQ_VOLT_2V		0xe	/* bits[11:8] = 0xe -> 2V */
 #define OTP_DAP_CFG_RQ			0x538
 
 /* OTP status: [0] */
@@ -379,6 +383,9 @@ static int otp_read_data(struct aspeed_otp *ctx, u32 offset, u16 *data)
 	bool ecc_en = otp_region_ecc_active(ctx, offset);
 	int ret;
 
+	writel((readl(ctx->base + OTP_DAP_RQ) & ~OTP_DAP_RQ_VOLT_MASK) |
+	       FIELD_PREP(OTP_DAP_RQ_VOLT_MASK, OTP_DAP_RQ_VOLT_2V),
+	       ctx->base + OTP_DAP_RQ);
 	writel(offset, ctx->base + OTP_ADDR);
 	otp_ecc_cfg(dev, ecc_en, false);
 
