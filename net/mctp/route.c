@@ -1000,9 +1000,26 @@ static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
 	if (!head)
 		return nf_rc;
 
-	rc = dev_queue_xmit(head);
-	if (rc)
-		rc = net_xmit_errno(rc);
+	/* Queue each packet on its own. dev_queue_xmit() only keeps a skb
+	 * list intact on the qdisc bypass path; if the head is enqueued
+	 * instead, the qdisc dequeue unlinks it and the rest of the list is
+	 * neither sent nor freed, staying charged to the sending socket.
+	 */
+	rc = 0;
+	skb = head;
+	while (skb) {
+		struct sk_buff *next = skb->next;
+
+		skb_mark_not_on_list(skb);
+		rc = dev_queue_xmit(skb);
+		if (rc) {
+			/* the message is incomplete; drop the remainder */
+			rc = net_xmit_errno(rc);
+			kfree_skb_list(next);
+			break;
+		}
+		skb = next;
+	}
 
 	return rc;
 

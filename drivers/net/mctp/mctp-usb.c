@@ -421,7 +421,15 @@ static netdev_tx_t mctp_usb_start_xmit(struct sk_buff *skb,
 		goto err_drop;
 	}
 
-	more = READ_ONCE(mctp_usb->tx_batching_enabled) && netdev_xmit_more();
+	/* Fragments of one message are queued to us back to back, but each
+	 * through its own dev_queue_xmit(), so netdev_xmit_more() does not
+	 * cover them. A packet without EOM is always followed by the next
+	 * fragment of the same message, so treat that as "more" too; this
+	 * holds on the qdisc enqueue and requeue paths as well.
+	 */
+	more = READ_ONCE(mctp_usb->tx_batching_enabled) &&
+	       (netdev_xmit_more() ||
+		!(mctp_hdr(skb)->flags_seq_tag & MCTP_HDR_FLAG_EOM));
 
 	/* usblib accounts drops, and frees @skb on error */
 	rc = mctp_usblib_tx_push(dev, &mctp_usb->tx, skb, more);
