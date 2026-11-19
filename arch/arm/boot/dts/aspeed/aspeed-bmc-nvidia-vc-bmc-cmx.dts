@@ -208,15 +208,15 @@
  *   |-- port 2: U20 OSFP hub
  *   |   |-- port 1: U3 CP2112
  *   |   |-- port 2: U59 shared CX9 SMA
- *   |   `-- port 3: U184 drive-midplane hub
- *   |       |-- port 1: U155 CP2112
- *   |       |-- port 2: U1 storage SMA
- *   |       `-- port 3: U2 storage SMA
- *   `-- port 3: P4218 U125 hub
- *       |-- port 1: P4218 U100 SMA
- *       |-- port 2: U216 CP2108
- *       |-- port 3: Vera USB MCTP or external USB-C through U1263
- *       `-- port 4: optional air-cooling endpoint
+ *   |   `-- port 3: P4218 U125 hub
+ *   |       |-- port 1: P4218 U100 SMA
+ *   |       |-- port 2: U216 CP2108
+ *   |       |-- port 3: Vera USB MCTP or external USB-C through U1263
+ *   |       `-- port 4: optional air-cooling endpoint
+ *   `-- port 3: U184 drive-midplane hub
+ *       |-- port 1: U155 CP2112
+ *       |-- port 2: U1 storage SMA
+ *       `-- port 3: U2 storage SMA
  */
 &ehci1 {
 	status = "okay";
@@ -229,7 +229,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* OSFP U20 USX2064 hub for board and drive-midplane management. */
+		/* OSFP U20 USX2064 hub for board and P4218 management. */
 		osfp_u20_hub: hub@2 {
 			reg = <2>;
 			#address-cells = <1>;
@@ -243,34 +243,34 @@
 				reg = <2>;
 			};
 
-			/* Drive-midplane U184 USX2064 hub for the CP2112 and storage MCUs. */
-			midplane_u184_hub: hub@3 {
+			/* P4218 U125 USX2064 four-port management USB hub. */
+			p4218_u125_hub: hub@3 {
 				reg = <3>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 
-				midplane_u155_cp2112: device@1 {
+				p4218_u100_mcu: device@1 {
 					reg = <1>;
-				};
-
-				midplane_u1_mcu: device@2 {
-					reg = <2>;
-				};
-
-				midplane_u2_mcu: device@3 {
-					reg = <3>;
 				};
 			};
 		};
 
-		/* P4218 U125 USX2064 four-port management USB hub. */
-		p4218_u125_hub: hub@3 {
+		/* Drive-midplane U184 USX2064 hub for the CP2112 and storage MCUs. */
+		midplane_u184_hub: hub@3 {
 			reg = <3>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			p4218_u100_mcu: device@1 {
+			midplane_u155_cp2112: device@1 {
 				reg = <1>;
+			};
+
+			midplane_u1_mcu: device@2 {
+				reg = <2>;
+			};
+
+			midplane_u2_mcu: device@3 {
+				reg = <3>;
 			};
 		};
 	};
@@ -379,19 +379,49 @@
 };
 
 /*
- * Midplane U1 MCXN556 is the USB MCTP endpoint for drives 0 through 7.
- * Its eight downstream SSD SMBus links are MCU-owned and are not LSTP buses.
+ * Midplane U1 MCXN556 manages drives 0 through 7.
+ * LSTP channel 9 carries the drive presence GPIOs.
  */
 &midplane_u1_mcu {
 	compatible = "usb0955,cf11";
+	#address-cells = <2>;
+	#size-cells = <0>;
+
+	interface@1 {
+		reg = <1 1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		midplane_u1_gpio: channel@9 {
+			compatible = "nvidia,lstp-gpio";
+			reg = <9>;
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+	};
 };
 
 /*
- * Midplane U2 MCXN556 is intended to manage populated drives 8 through 11.
- * The shared eight-link USB MCTP firmware has no LSTP buses; mapping is unresolved.
+ * Midplane U2 MCXN556 manages drives 8 through 11.
+ * LSTP channel 9 carries the drive presence GPIOs.
  */
 &midplane_u2_mcu {
 	compatible = "usb0955,cf11";
+	#address-cells = <2>;
+	#size-cells = <0>;
+
+	interface@1 {
+		reg = <1 1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		midplane_u2_gpio: channel@9 {
+			compatible = "nvidia,lstp-gpio";
+			reg = <9>;
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+	};
 };
 
 /* P4218 U100 MCXN556 exposes the P4218_HPM LSTP interfaces. */
