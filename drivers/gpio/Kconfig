@@ -323,6 +323,17 @@ config GPIO_EXAR
 	  Selecting this option will enable handling of GPIO pins present
 	  on Exar XR17V352/354/358 chips.
 
+config GPIO_FANOUT
+	tristate "GPIO fan-out (single virtual line driving multiple outputs)"
+	depends on OF_GPIO
+	help
+	  Virtual single-line GPIO chip that forwards writes to all GPIOs
+	  listed in its "gpios" device-tree property. Reads return the last
+	  value successfully written to all outputs, not their pin states.
+	  Useful when a consumer driver supports only one GPIO but the board
+	  needs multiple physical pins toggled together (e.g. eMMC RST#
+	  across board revisions).
+
 config GPIO_GE_FPGA
 	bool "GE FPGA based GPIO"
 	depends on GE_FPGA || COMPILE_TEST
