@@ -309,6 +309,7 @@ struct aspeed_mctp {
 	struct {
 		struct regmap *map;
 		struct delayed_work rst_dwork;
+		int irq;
 		bool need_uevent;
 	} pcie;
 	struct {
@@ -2422,6 +2423,7 @@ static int aspeed_mctp_irq_init(struct aspeed_mctp *priv)
 	if (ret)
 		return ret;
 
+	priv->pcie.irq = irq;
 	return 0;
 }
 
@@ -2578,7 +2580,8 @@ static void aspeed_mctp_remove(struct platform_device *pdev)
 {
 	struct aspeed_mctp *priv = platform_get_drvdata(pdev);
 
-	/* The PCIe reset IRQ can queue work that accesses the netdev. */
+	/* Detach from the shared PCIe reset IRQ before draining reset work. */
+	devm_free_irq(priv->dev, priv->pcie.irq, priv);
 	disable_delayed_work_sync(&priv->pcie.rst_dwork);
 
 #ifdef CONFIG_MCTP_TRANSPORT_PCIE_VDM
