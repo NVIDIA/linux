@@ -47,6 +47,12 @@ static void mctp_test_fragment(struct kunit *test)
 
 	rc = mctp_fragment(skb, mtu, MCTP_TAG_OWNER);
 	KUNIT_EXPECT_FALSE(test, rc);
+	if (rc) {
+		/* mctp_fragment() has freed the skb */
+		mctp_test_dst_release(&dst, &tpq);
+		mctp_test_destroy_dev(dev);
+		return;
+	}
 
 	rc = dst.output(&dst, skb);
 	KUNIT_EXPECT_FALSE(test, rc);

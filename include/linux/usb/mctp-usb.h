@@ -16,6 +16,7 @@
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
 #include <linux/types.h>
+#include <net/mctp.h>
 
 /*
  * MCTP-over-USB transport header. DSP0283 v1.0 has an 8-bit length field
@@ -139,6 +140,10 @@ unsigned int mctp_usblib_tx_ctx_npkts(struct mctp_usblib_tx_ctx *tx_ctx);
 int mctp_usblib_tx_push(struct net_device *dev,
 			struct mctp_usblib_tx *tx,
 			struct sk_buff *skb, bool more);
+
+unsigned int mctp_usblib_tx_flush(struct net_device *dev,
+				  struct mctp_usblib_tx *tx,
+				  struct mctp_hdr *last_hdr);
 
 void mctp_usblib_tx_send_complete(struct mctp_usblib_tx_ctx *tx_ctx,
 				  struct net_device *dev, bool ok);

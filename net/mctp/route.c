@@ -912,24 +912,23 @@ out:
 static int mctp_dst_input(struct mctp_dst *dst, struct sk_buff *skb)
 {
 	struct sk_buff *next;
-	bool any_ok = false;
-	int tmp, rc = 0;
+	int rc = 0;
 
 	while (skb) {
 		next = skb->next;
 		skb_mark_not_on_list(skb);
 
-		tmp = mctp_dst_input_one(dst, skb);
-		if (tmp && !rc) {
-			rc = tmp;
-		} else {
-			any_ok = true;
+		rc = mctp_dst_input_one(dst, skb);
+		if (rc) {
+			/* the message is incomplete; drop the remainder */
+			kfree_skb_list(next);
+			break;
 		}
 
 		skb = next;
 	}
 
-	return any_ok ? 0 : rc;
+	return rc;
 }
 
 static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
@@ -938,7 +937,7 @@ static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
 	char daddr_buf[MAX_ADDR_LEN];
 	struct sk_buff *skb, **tailp;
 	char *daddr = NULL;
-	int nf_rc, rc;
+	int rc;
 
 	/* direct route; use the hwaddr we stashed in sendmsg */
 	if (dst->halen) {
@@ -977,20 +976,23 @@ static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
 		mctp_flow_prepare_output(skb, dst->dev);
 	}
 
-	/* netfilter may drop individual packets; relink the survivors */
-	nf_rc = 0;
+	/* netfilter may consume individual packets; relink the rest */
 	skb = head;
 	head = NULL;
 	tailp = &head;
 	while (skb) {
 		struct sk_buff *next = skb->next;
-		int nf;
 
 		skb_mark_not_on_list(skb);
-		nf = mctp_nf_egress_check(&skb, dst->dev, mctp_hdr(skb));
-		if (nf && !nf_rc)
-			nf_rc = nf;
-		if (skb && !nf) {
+		rc = mctp_nf_egress_check(&skb, dst->dev, mctp_hdr(skb));
+		if (rc) {
+			/* rejected, and freed by the check: the message is
+			 * incomplete, so drop the packets on either side
+			 */
+			kfree_skb_list(next);
+			goto err_free;
+		}
+		if (skb) {
 			trace_mctp_route_output(skb, skb->dev);
 			*tailp = skb;
 			tailp = &skb->next;
@@ -998,7 +1000,7 @@ static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
 		skb = next;
 	}
 	if (!head)
-		return nf_rc;
+		return 0;
 
 	/* Queue each packet on its own. dev_queue_xmit() only keeps a skb
 	 * list intact on the qdisc bypass path; if the head is enqueued
@@ -1012,6 +1014,9 @@ static int mctp_dst_output(struct mctp_dst *dst, struct sk_buff *head)
 
 		skb_mark_not_on_list(skb);
 		rc = dev_queue_xmit(skb);
+		/* NET_XMIT_CN still means that the packet was accepted */
+		if (rc == NET_XMIT_CN)
+			rc = 0;
 		if (rc) {
 			/* the message is incomplete; drop the remainder */
 			rc = net_xmit_errno(rc);
@@ -1694,6 +1699,10 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 	skb_reset_transport_header(skb);
 	skb_push(skb, sizeof(struct mctp_hdr));
 	skb_reset_network_header(skb);
+	/* local routes deliver through mctp_dst_input(), which needs the
+	 * device; mctp_fragment() copies it to each fragment.
+	 */
+	skb->dev = dst->dev->dev;
 
 	/* set up common header fields */
 	hdr = mctp_hdr(skb);

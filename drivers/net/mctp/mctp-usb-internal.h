@@ -13,6 +13,7 @@
 #include <linux/skbuff.h>
 #include <linux/debugfs.h>
 #include <linux/workqueue.h>
+#include <linux/timer.h>
 
 #include "mctp-usb-error-inject.h"
 
@@ -44,6 +45,8 @@ struct mctp_usb {
 	struct delayed_work rx_retry_work;
 
 	bool tx_batching_enabled;
+	/* sends a pending TX batch whose final packet has not arrived */
+	struct timer_list tx_flush_timer;
 
 	/* Error injection support */
 	struct mctp_error_inject error_inject;
@@ -85,6 +88,7 @@ struct mctp_usb {
 			u64 tx_drop_queue_full;       /* Queue full condition */
 			u64 tx_drop_timeout;          /* -ECONNRESET: TX URB aborted by watchdog (link up) */
 			u64 tx_drop_unlinked;         /* -ECONNRESET: TX URB unlinked on interface down */
+			u64 tx_flush_incomplete;      /* Timer-sent batch with no EOM packet */
 			u64 tx_timeouts;              /* TX watchdog firings (stall events) */
 			u64 tx_requeued;
 			u64 rx_requeued;

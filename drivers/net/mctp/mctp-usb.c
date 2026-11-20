@@ -396,6 +396,42 @@ static void mctp_usb_tx_error(struct mctp_usblib_tx_ctx *tx_ctx,
 	mctp_usb_report_tx_error(mctp_usb->netdev, skb, -err);
 }
 
+/* A pending TX batch normally goes out when the EOM packet of its message
+ * arrives. If that packet is lost on the way to us (say, a qdisc drop of a
+ * later fragment), nothing else would send the batch until the next transmit,
+ * so bound the wait.
+ */
+#define MCTP_USB_TX_FLUSH_DELAY	msecs_to_jiffies(20)
+
+static void mctp_usb_tx_flush_timer(struct timer_list *t)
+{
+	struct mctp_usb *mctp_usb = timer_container_of(mctp_usb, t,
+						       tx_flush_timer);
+
+	struct net_device *netdev = mctp_usb->netdev;
+	struct mctp_hdr last;
+	unsigned int npkts;
+
+	/* Serialise against ndo_start_xmit: usblib detaches the pending
+	 * context and submits it as separate steps, so a concurrent
+	 * transmit of the next fragment could otherwise reach the endpoint
+	 * ahead of this one and break the receiver's sequence.
+	 */
+	netif_tx_lock(netdev);
+	npkts = mctp_usblib_tx_flush(netdev, &mctp_usb->tx, &last);
+	netif_tx_unlock(netdev);
+	if (!npkts)
+		return;
+
+	/* The packets have been sent, not dropped; just record that the
+	 * transfer went out by timeout. Only a transfer ending without EOM
+	 * means that the rest of a message did not reach us.
+	 */
+	trace_mctp_transport_error("usb", netdev, "tx_flush_timeout", npkts);
+	if (!(last.flags_seq_tag & MCTP_HDR_FLAG_EOM))
+		MCTP_STAT_INC(mctp_usb, last.dest, tx_flush_incomplete);
+}
+
 static const struct mctp_usblib_tx_ops tx_ops = {
 	.send = mctp_usb_tx_send,
 	.tx_error = mctp_usb_tx_error,
@@ -435,6 +471,11 @@ static netdev_tx_t mctp_usb_start_xmit(struct sk_buff *skb,
 	rc = mctp_usblib_tx_push(dev, &mctp_usb->tx, skb, more);
 	if (rc)
 		trace_mctp_transport_error("usb", dev, "tx_dropped_start_xmit", rc);
+
+	/* don't leave a batch pending forever if the rest never arrives */
+	if (more)
+		mod_timer(&mctp_usb->tx_flush_timer,
+			  jiffies + MCTP_USB_TX_FLUSH_DELAY);
 
 	return NETDEV_TX_OK;
 
@@ -745,6 +786,11 @@ static int mctp_usb_stop(struct net_device *dev)
 
 	usb_kill_urb(mctp_usb->rx_urb);
 
+	/* the queue is stopped, so the timer will not be re-armed; a flush
+	 * that is already running has its URB killed below.
+	 */
+	timer_delete_sync(&mctp_usb->tx_flush_timer);
+
 	usb_kill_anchored_urbs(&mctp_usb->tx_anchor);
 
 	mctp_usblib_tx_cancel(&mctp_usb->tx, dev, SKB_DROP_REASON_DEV_READY);
@@ -829,6 +875,7 @@ static const struct mctp_usb_eid_stat_desc mctp_usb_eid_stat_descs[] = {
 	MCTP_USB_EID_STAT("tx_drop_ehostunreach",       tx_drop_ehostunreach),
 	MCTP_USB_EID_STAT("tx_drop_enoexec",            tx_drop_enoexec),
 	MCTP_USB_EID_STAT("tx_drop_queue_full",         tx_drop_queue_full),
+	MCTP_USB_EID_STAT("tx_flush_incomplete",        tx_flush_incomplete),
 	MCTP_USB_EID_STAT("tx_drop_timeout",            tx_drop_timeout),
 	MCTP_USB_EID_STAT("tx_drop_unlinked",           tx_drop_unlinked),
 	MCTP_USB_EID_STAT("tx_timeouts",                tx_timeouts),
@@ -955,6 +1002,7 @@ static int mctp_usb_probe(struct usb_interface *intf,
 	INIT_DELAYED_WORK(&dev->rx_retry_work, mctp_usb_rx_retry_work);
 
 	dev->tx_batching_enabled = true;
+	timer_setup(&dev->tx_flush_timer, mctp_usb_tx_flush_timer, 0);
 
 	rc = mctp_register_netdev(netdev, NULL, MCTP_PHYS_BINDING_USB);
 	if (rc)

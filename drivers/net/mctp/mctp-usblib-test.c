@@ -491,6 +491,103 @@ static void mctp_usblib_test_tx_lengths(struct kunit *test)
 	}
 }
 
+/* Queue one MCTP packet for TX, with @flags_seq_tag in its header */
+static void mctp_usblib_test_tx_push_pkt(struct kunit *test,
+					 struct net_device *ndev,
+					 struct mctp_usblib_tx *tx,
+					 u8 flags_seq_tag, bool more)
+{
+	const size_t len = MCTP_USB_BTU;
+	struct mctp_hdr *hdr;
+	struct sk_buff *skb;
+	int rc;
+
+	skb = netdev_alloc_skb(ndev, len);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	hdr = skb_put_zero(skb, len);
+	hdr->ver = 1;
+	hdr->dest = 10;
+	hdr->src = local_eid;
+	hdr->flags_seq_tag = flags_seq_tag;
+
+	rc = mctp_usblib_tx_push(ndev, tx, skb, more);
+	KUNIT_EXPECT_EQ(test, rc, 0);
+}
+
+/* A batch that is waiting for more packets stays pending until it is
+ * flushed; the flush sends it as one transfer, and reports what it held.
+ */
+static void mctp_usblib_test_tx_flush(struct kunit *test)
+{
+	const size_t pkt_len = MCTP_USB_BTU + sizeof(struct mctp_usb_hdr);
+	const u8 som = MCTP_HDR_FLAG_SOM | MCTP_HDR_FLAG_TO;
+	const u8 mid = (1 << MCTP_HDR_SEQ_SHIFT) | MCTP_HDR_FLAG_TO;
+	struct mctp_usblib_test_tx test_tx = {};
+	struct mctp_usblib_test_ctx *ctx;
+	struct mctp_usb_hdr *usb_hdr;
+	struct net_device *ndev;
+	struct mctp_hdr last;
+	unsigned int n;
+
+	ctx = mctp_usblib_test_init(test);
+	ndev = ctx->dev->ndev;
+
+	mctp_usblib_tx_init(&test_tx.tx, &mctp_usblib_test_tx_ops, &test_tx,
+			    false);
+
+	/* nothing pending: a flush is a no-op */
+	n = mctp_usblib_tx_flush(ndev, &test_tx.tx, &last);
+	KUNIT_EXPECT_EQ(test, n, 0);
+	KUNIT_EXPECT_NULL(test, test_tx.ctx);
+
+	/* two fragments of a message whose EOM packet never arrives */
+	mctp_usblib_test_tx_push_pkt(test, ndev, &test_tx.tx, som, true);
+	mctp_usblib_test_tx_push_pkt(test, ndev, &test_tx.tx, mid, true);
+	KUNIT_EXPECT_NULL(test, test_tx.ctx);
+
+	n = mctp_usblib_tx_flush(ndev, &test_tx.tx, &last);
+	KUNIT_EXPECT_EQ(test, n, 2);
+	KUNIT_EXPECT_EQ(test, last.dest, 10);
+	KUNIT_EXPECT_EQ(test, last.flags_seq_tag, mid);
+	KUNIT_EXPECT_FALSE(test, last.flags_seq_tag & MCTP_HDR_FLAG_EOM);
+
+	/* both packets went out, back to back in one transfer */
+	KUNIT_ASSERT_NOT_NULL(test, test_tx.ctx);
+	KUNIT_ASSERT_NOT_NULL(test, test_tx.buf);
+	KUNIT_EXPECT_EQ(test, test_tx.len, 2 * pkt_len);
+	usb_hdr = test_tx.buf;
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(usb_hdr->len), pkt_len);
+	usb_hdr = test_tx.buf + pkt_len;
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(usb_hdr->id), MCTP_USB_DMTF_ID);
+	KUNIT_EXPECT_EQ(test, be16_to_cpu(usb_hdr->len), pkt_len);
+
+	mctp_usblib_tx_send_complete(test_tx.ctx, ndev, true);
+	kfree(test_tx.buf);
+	test_tx.buf = NULL;
+	test_tx.ctx = NULL;
+
+	/* the batch is gone: a second flush has nothing to send */
+	n = mctp_usblib_tx_flush(ndev, &test_tx.tx, NULL);
+	KUNIT_EXPECT_EQ(test, n, 0);
+	KUNIT_EXPECT_NULL(test, test_tx.ctx);
+
+	/* a complete message is sent by its EOM packet, not by a flush */
+	mctp_usblib_test_tx_push_pkt(test, ndev, &test_tx.tx, som, true);
+	mctp_usblib_test_tx_push_pkt(test, ndev, &test_tx.tx,
+				     mid | MCTP_HDR_FLAG_EOM, false);
+	KUNIT_ASSERT_NOT_NULL(test, test_tx.ctx);
+	KUNIT_EXPECT_EQ(test, test_tx.len, 2 * pkt_len);
+	mctp_usblib_tx_send_complete(test_tx.ctx, ndev, true);
+	kfree(test_tx.buf);
+	test_tx.ctx = NULL;
+
+	n = mctp_usblib_tx_flush(ndev, &test_tx.tx, &last);
+	KUNIT_EXPECT_EQ(test, n, 0);
+	KUNIT_EXPECT_NULL(test, test_tx.ctx);
+
+	mctp_usblib_tx_fini(&test_tx.tx);
+}
+
 struct mctp_usblib_test_pkt_span {
 	const char *name;
 	size_t n_pkts;
@@ -634,6 +731,7 @@ static struct kunit_case mctp_usblib_test_cases[] = {
 	KUNIT_CASE_PARAM(mctp_usblib_test_rx_pkt_span,
 			 mctp_usblib_test_rx_pkt_span_gen_params),
 	KUNIT_CASE(mctp_usblib_test_tx_lengths),
+	KUNIT_CASE(mctp_usblib_test_tx_flush),
 	{}
 };
 

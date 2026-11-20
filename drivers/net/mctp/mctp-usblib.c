@@ -660,6 +660,50 @@ retry:
 }
 EXPORT_SYMBOL_GPL(mctp_usblib_tx_push);
 
+/* Send any pending context now, rather than waiting for a further
+ * mctp_usblib_tx_push() to complete it. Callable from atomic context.
+ *
+ * Returns the number of packets that were pending, zero if there was nothing
+ * to send. If non-NULL, @last_hdr is set to the MCTP header of the last of
+ * those packets, so that the caller can tell whether the transfer ends
+ * mid-message (no EOM).
+ */
+unsigned int mctp_usblib_tx_flush(struct net_device *dev,
+				  struct mctp_usblib_tx *tx,
+				  struct mctp_hdr *last_hdr)
+{
+	struct mctp_usblib_tx_ctx *ctx = NULL;
+	unsigned int npkts;
+	unsigned long flags;
+	int rc;
+
+	spin_lock_irqsave(&tx->lock, flags);
+	swap(tx->cur_ctx, ctx);
+	spin_unlock_irqrestore(&tx->lock, flags);
+
+	if (!ctx)
+		return 0;
+
+	/* the context may be released as soon as it has been sent */
+	npkts = skb_queue_len(&ctx->skbs);
+	if (last_hdr) {
+		struct sk_buff *skb = skb_peek_tail(&ctx->skbs);
+
+		memset(last_hdr, 0, sizeof(*last_hdr));
+		if (skb)
+			skb_copy_bits(skb, sizeof(struct mctp_usb_hdr),
+				      last_hdr, sizeof(*last_hdr));
+	}
+
+	rc = mctp_usblib_tx_send(ctx);
+	if (rc)
+		mctp_usblib_tx_ctx_fail(ctx, dev, rc,
+					SKB_DROP_REASON_NOT_SPECIFIED);
+
+	return npkts;
+}
+EXPORT_SYMBOL_GPL(mctp_usblib_tx_flush);
+
 /* Cancel a tx: any un-sent context is released. */
 void mctp_usblib_tx_cancel(struct mctp_usblib_tx *tx, struct net_device *dev,
 			   enum skb_drop_reason reason)
