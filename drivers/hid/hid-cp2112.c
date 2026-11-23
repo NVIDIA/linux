@@ -33,18 +33,14 @@
 
 /**
  * enum cp2112_child_acpi_cell_addrs - Child ACPI addresses for CP2112 sub-functions
+ * Note that the enum values are explicitly defined, as this defines the interface
+ * between ACPI and Linux
  * @CP2112_I2C_ADR: Address for I2C node
+ * @CP2112_GPIO_ADR: Address for GPIO node
  */
 enum cp2112_child_acpi_cell_addrs {
 	CP2112_I2C_ADR = 0,
-};
-
-/*
- * CP2112 Fwnode child names.
- * CP2112 sub-functions can be described by named fwnode children or by ACPI _ADR
- */
-static const char * const cp2112_cell_names[] = {
-	[CP2112_I2C_ADR]	= "i2c",
+	CP2112_GPIO_ADR = 1,
 };
 
 #define CP2112_REPORT_MAX_LENGTH		64
@@ -1298,10 +1294,10 @@ static int cp2112_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	struct cp2112_device *dev;
 	u8 buf[3];
 	struct cp2112_smbus_config_report config;
+	struct fwnode_handle *cp2112_fwnode;
 	struct fwnode_handle *child;
 	struct gpio_irq_chip *girq;
 	struct i2c_timings timings;
-	const char *name;
 	u32 addr;
 	int ret;
 
@@ -1324,24 +1320,26 @@ static int cp2112_probe(struct hid_device *hdev, const struct hid_device_id *id)
 				     &dev->hid_xfer_timeout_ms))
 		dev->hid_xfer_timeout_ms = 500;
 
-	device_for_each_child_node(&hdev->dev, child) {
-		ret = acpi_get_local_address(ACPI_HANDLE_FWNODE(child), &addr);
-		if (ret) {
-			name = fwnode_get_name(child);
-			if (!name)
+	cp2112_fwnode = dev_fwnode(&hdev->dev);
+	if (is_acpi_device_node(cp2112_fwnode)) {
+		fwnode_for_each_child_node(cp2112_fwnode, child) {
+			ret = acpi_get_local_address(ACPI_HANDLE_FWNODE(child), &addr);
+			if (ret)
 				continue;
-			ret = match_string(cp2112_cell_names,
-					ARRAY_SIZE(cp2112_cell_names), name);
-			if (ret < 0)
-				continue;
-			addr = ret;
-		}
 
-		switch (addr) {
-		case CP2112_I2C_ADR:
-			device_set_node(&dev->adap.dev, child);
-			break;
+			switch (addr) {
+			case CP2112_I2C_ADR:
+				device_set_node(&dev->adap.dev, child);
+				break;
+			case CP2112_GPIO_ADR:
+				dev->gc.fwnode = child;
+				break;
+			}
 		}
+	} else if (is_of_node(cp2112_fwnode)) {
+		child = fwnode_get_named_child_node(cp2112_fwnode, "i2c");
+		device_set_node(&dev->adap.dev, child);
+		fwnode_handle_put(child);
 	}
 
 	ret = hid_parse(hdev);

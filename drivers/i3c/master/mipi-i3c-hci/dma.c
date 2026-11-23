@@ -214,7 +214,7 @@ static int hci_dma_init(struct i3c_hci *hci)
 
 	regval = rhs_reg_read(CONTROL);
 	nr_rings = FIELD_GET(MAX_HEADER_COUNT_CAP, regval);
-	dev_info(&hci->master.dev, "%d DMA rings available\n", nr_rings);
+	dev_dbg(&hci->master.dev, "%d DMA rings available\n", nr_rings);
 	if (unlikely(nr_rings > 8)) {
 		dev_err(&hci->master.dev, "number of rings should be <= 8\n");
 		nr_rings = 8;
@@ -234,7 +234,7 @@ static int hci_dma_init(struct i3c_hci *hci)
 	for (i = 0; i < rings->total; i++) {
 		u32 offset = rhs_reg_read(RHn_OFFSET(i));
 
-		dev_info(&hci->master.dev, "Ring %d at offset %#x\n", i, offset);
+		dev_dbg(&hci->master.dev, "Ring %d at offset %#x\n", i, offset);
 		ret = -EINVAL;
 		if (!offset)
 			goto err_out;
@@ -531,7 +531,7 @@ static bool hci_dma_dequeue_xfer(struct i3c_hci *hci,
 	if (ring_status & RING_STATUS_RUNNING) {
 		/* stop the ring */
 		reinit_completion(&rh->op_done);
-		rh_reg_write(RING_CONTROL, RING_CTRL_ENABLE | RING_CTRL_ABORT);
+		rh_reg_write(RING_CONTROL, rh_reg_read(RING_CONTROL) | RING_CTRL_ABORT);
 		wait_for_completion_timeout(&rh->op_done, HZ);
 		ring_status = rh_reg_read(RING_STATUS);
 		if (ring_status & RING_STATUS_RUNNING) {
@@ -811,9 +811,25 @@ static void hci_dma_process_ibi(struct i3c_hci *hci, struct hci_rh_data *rh)
 			goto done;
 		}
 
-		/* determine who this is for */
+		/*
+		 * [NvBMC] hci->lock protects hci->ibi_devs[], which
+		 * i3c_hci_addr_to_dev() walks and which i3c_hci_enable_ibi() /
+		 * __i3c_hci_disable_ibi() mutate; the lookup therefore runs
+		 * under the lock, as lockdep_assert_held() in that helper
+		 * requires. Upstream 308d7951ca22 additionally holds the lock
+		 * all the way through i3c_master_queue_ibi() to close the
+		 * window where an IBI is disabled mid-handler. That is not
+		 * adopted here: in target mode this path calls the driver's
+		 * ->read_handler() callback, which must not run under a
+		 * spinlock. The narrower region satisfies the invariant but
+		 * leaves that race open.
+		 *
+		 * determine who this is for
+		 */
+		spin_lock(&hci->lock);
 		dev = i3c_hci_addr_to_dev(hci, ibi_addr);
 		if (!dev || dev == hci->master.this) {
+			spin_unlock(&hci->lock);
 			dev_err(&hci->master.dev,
 				"IBI for unknown device %#x\n", ibi_addr);
 			goto done;
@@ -822,12 +838,14 @@ static void hci_dma_process_ibi(struct i3c_hci *hci, struct hci_rh_data *rh)
 		dev_data = i3c_dev_get_master_data(dev);
 		dev_ibi = dev_data->ibi_data;
 		if (!dev_ibi) {
+			spin_unlock(&hci->lock);
 			dev_err(&hci->master.dev,
 				"IBI received for device %#x without IBI setup\n",
 				ibi_addr);
 			goto done;
 		}
 		if (ibi_size > dev_ibi->max_len) {
+			spin_unlock(&hci->lock);
 			dev_err(&hci->master.dev,
 				"IBI payload too big (%d > %d)\n", ibi_size,
 				dev_ibi->max_len);
@@ -846,9 +864,11 @@ static void hci_dma_process_ibi(struct i3c_hci *hci, struct hci_rh_data *rh)
 		 */
 		slot = i3c_generic_ibi_get_free_slot(dev_ibi->pool);
 		if (!slot) {
+			spin_unlock(&hci->lock);
 			dev_err(&hci->master.dev, "no free slot for IBI\n");
 			goto done;
 		}
+		spin_unlock(&hci->lock);
 	}
 	/* copy first part of the payload */
 	ibi_data_offset = rh->ibi_chunk_sz * rh->ibi_chunk_ptr;
