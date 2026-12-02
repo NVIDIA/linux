@@ -647,12 +647,6 @@
         compatible = "mctp-i2c-controller";
         reg = <(0x18 | I2C_OWN_SLAVE_ADDRESS)>;
     };
-    // E1.S carrier FRU EEPROM - 256 bytes
-    eeprom@51 {
-        compatible = "atmel,24c02";
-        reg = <0x51>;
-        pagesize = <8>;
-    };
 };
 
 // I2C3
@@ -670,11 +664,6 @@
     mctp@18 {
         compatible = "mctp-i2c-controller";
         reg = <(0x18 | I2C_OWN_SLAVE_ADDRESS)>;
-    };
-    // CPU module FRU EEPROM - 8 KB, 2-byte addressing
-    eeprom@50 {
-        compatible = "atmel,24c64";
-        reg = <0x50>;
     };
 };
 
@@ -700,12 +689,6 @@
     clock-frequency = <400000>;
     i2c-scl-clk-low-timeout-us = <32000>;
     i2c-tck-thddat-config = <0x0099EC00>;
-    // SMM (baseboard) FRU EEPROM - 256 bytes
-    eeprom@50 {
-        compatible = "atmel,24c02";
-        reg = <0x50>;
-        pagesize = <8>;
-    };
 };
 
 // I2C7
