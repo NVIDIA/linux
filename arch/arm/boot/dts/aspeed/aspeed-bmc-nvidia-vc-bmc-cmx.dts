@@ -205,18 +205,18 @@
  * USB 2.0 management topology on AST2600 port B:
  *
  *   U54 root hub
- *   |-- port 2: U20 OSFP hub
- *   |   |-- port 1: U3 CP2112
- *   |   |-- port 2: U59 shared CX9 SMA
- *   |   `-- port 3: P4218 U125 hub
- *   |       |-- port 1: P4218 U100 SMA
- *   |       |-- port 2: U216 CP2108
- *   |       |-- port 3: Vera USB MCTP or external USB-C through U1263
- *   |       `-- port 4: optional air-cooling endpoint
- *   `-- port 3: U184 drive-midplane hub
- *       |-- port 1: U155 CP2112
- *       |-- port 2: U1 storage SMA
- *       `-- port 3: U2 storage SMA
+ *   |-- port 1: U184 drive-midplane hub
+ *   |   |-- port 1: U155 CP2112
+ *   |   |-- port 2: U1 storage SMA
+ *   |   `-- port 3: U2 storage SMA
+ *   `-- port 2: U20 OSFP hub
+ *       |-- port 1: U3 CP2112
+ *       |-- port 2: U59 shared CX9 SMA
+ *       `-- port 3: P4218 U125 hub
+ *           |-- port 1: P4218 U100 SMA
+ *           |-- port 2: U216 CP2108
+ *           |-- port 3: Vera USB MCTP or external USB-C through U1263
+ *           `-- port 4: optional air-cooling endpoint
  */
 &ehci1 {
 	status = "okay";
@@ -228,6 +228,25 @@
 		reg = <1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		/* Drive-midplane U184 USX2064 hub for the CP2112 and storage MCUs. */
+		midplane_u184_hub: hub@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			midplane_u155_cp2112: device@1 {
+				reg = <1>;
+			};
+
+			midplane_u1_mcu: device@2 {
+				reg = <2>;
+			};
+
+			midplane_u2_mcu: device@3 {
+				reg = <3>;
+			};
+		};
 
 		/* OSFP U20 USX2064 hub for board and P4218 management. */
 		osfp_u20_hub: hub@2 {
@@ -252,25 +271,6 @@
 				p4218_u100_mcu: device@1 {
 					reg = <1>;
 				};
-			};
-		};
-
-		/* Drive-midplane U184 USX2064 hub for the CP2112 and storage MCUs. */
-		midplane_u184_hub: hub@3 {
-			reg = <3>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-
-			midplane_u155_cp2112: device@1 {
-				reg = <1>;
-			};
-
-			midplane_u1_mcu: device@2 {
-				reg = <2>;
-			};
-
-			midplane_u2_mcu: device@3 {
-				reg = <3>;
 			};
 		};
 	};
