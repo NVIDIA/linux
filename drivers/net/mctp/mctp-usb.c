@@ -10,6 +10,7 @@
 
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/usb.h>
 #include <linux/usb/mctp-usb.h>
 #include <linux/ethtool.h>
@@ -829,8 +830,80 @@ static ssize_t tx_batching_store(struct device *dev,
 
 static DEVICE_ATTR_RW(tx_batching);
 
+/* Apply the spanning mode to the RX and TX state. Nothing may be in flight:
+ * call with the interface down and RTNL held.
+ */
+static void mctp_usb_set_span(struct mctp_usb *mctp_usb, bool span)
+{
+	struct net_device *netdev = mctp_usb->netdev;
+
+	mctp_usb->span = span;
+
+	/* a partial RX was sized and parsed for the previous mode */
+	mctp_usblib_rx_cancel(&mctp_usb->rx);
+	mctp_usb->rx.span = span;
+
+	mctp_usb->tx.span = span;
+
+	netdev->max_mtu = span ? MCTP_USB_1_1_MTU_MAX : MCTP_USB_1_0_MTU_MAX;
+}
+
+static ssize_t span_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	struct net_device *netdev = to_net_dev(dev);
+	struct mctp_usb *mctp_usb = netdev_priv(netdev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(mctp_usb->span) ? 1 : 0);
+}
+
+static ssize_t span_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct net_device *netdev = to_net_dev(dev);
+	struct mctp_usb *mctp_usb = netdev_priv(netdev);
+	ssize_t rc = count;
+	bool span;
+	int err;
+
+	err = kstrtobool(buf, &span);
+	if (err)
+		return err;
+
+	if (!rtnl_trylock())
+		return restart_syscall();
+
+	if (span == mctp_usb->span)
+		goto out;
+
+	if (netif_running(netdev)) {
+		rc = -EBUSY;
+		goto out;
+	}
+
+	/* the v1.0 length field cannot describe a larger packet */
+	if (!span && netdev->mtu > MCTP_USB_1_0_MTU_MAX) {
+		err = dev_set_mtu(netdev, MCTP_USB_1_0_MTU_MAX);
+		if (err) {
+			rc = err;
+			goto out;
+		}
+	}
+
+	mctp_usb_set_span(mctp_usb, span);
+	netdev_info(netdev, "spanning mode %s\n",
+		    span ? "enabled" : "disabled");
+
+out:
+	rtnl_unlock();
+	return rc;
+}
+
+static DEVICE_ATTR_RW(span);
+
 static struct attribute *mctp_usb_attrs[] = {
 	&dev_attr_tx_batching.attr,
+	&dev_attr_span.attr,
 	NULL,
 };
 
