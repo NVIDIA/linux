@@ -403,7 +403,7 @@
 
 /*
  * Midplane U2 MCXN556 manages drives 8 through 11.
- * LSTP channel 9 carries the drive presence GPIOs.
+ * LSTP channel 5 carries the drive presence GPIOs.
  */
 &midplane_u2_mcu {
 	compatible = "usb0955,cf11";
@@ -415,9 +415,9 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		midplane_u2_gpio: channel@9 {
+		midplane_u2_gpio: channel@5 {
 			compatible = "nvidia,lstp-gpio";
-			reg = <9>;
+			reg = <5>;
 			gpio-controller;
 			#gpio-cells = <2>;
 		};
