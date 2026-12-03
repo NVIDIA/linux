@@ -17,6 +17,18 @@
 		i2c133 = &osfp_u59_cx0_i2c;
 		i2c134 = &osfp_u59_cx1_i2c;
 		i2c135 = &midplane_u155_cp2112_i2c;
+		i2c136 = &midplane_u1_ssd0_i2c;
+		i2c137 = &midplane_u1_ssd1_i2c;
+		i2c138 = &midplane_u1_ssd2_i2c;
+		i2c139 = &midplane_u1_ssd3_i2c;
+		i2c140 = &midplane_u1_ssd4_i2c;
+		i2c141 = &midplane_u1_ssd5_i2c;
+		i2c142 = &midplane_u1_ssd6_i2c;
+		i2c143 = &midplane_u1_ssd7_i2c;
+		i2c144 = &midplane_u2_ssd0_i2c;
+		i2c145 = &midplane_u2_ssd1_i2c;
+		i2c146 = &midplane_u2_ssd2_i2c;
+		i2c147 = &midplane_u2_ssd3_i2c;
 		i2c80 = &p4218_u100_temp_refclk_i2c;
 		i2c81 = &p4218_u100_vrd_cpu0_i2c;
 		i2c82 = &p4218_u100_cpld_prog_i2c;
@@ -380,7 +392,8 @@
 
 /*
  * Midplane U1 MCXN556 manages drives 0 through 7.
- * LSTP channel 9 carries the drive presence GPIOs.
+ * LSTP channels 1-8 are the SSD sideband I2C links; channel 9 carries the
+ * drive presence GPIOs.
  */
 &midplane_u1_mcu {
 	compatible = "usb0955,cf11";
@@ -391,6 +404,62 @@
 		reg = <1 1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		midplane_u1_ssd0_i2c: channel@1 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd1_i2c: channel@2 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd2_i2c: channel@3 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <3>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd3_i2c: channel@4 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd4_i2c: channel@5 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd5_i2c: channel@6 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <6>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd6_i2c: channel@7 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <7>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u1_ssd7_i2c: channel@8 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <8>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
 
 		midplane_u1_gpio: channel@9 {
 			compatible = "nvidia,lstp-gpio";
@@ -403,7 +472,8 @@
 
 /*
  * Midplane U2 MCXN556 manages drives 8 through 11.
- * LSTP channel 5 carries the drive presence GPIOs.
+ * LSTP channels 1-4 are the SSD sideband I2C links; channel 5 carries the
+ * drive presence GPIOs.
  */
 &midplane_u2_mcu {
 	compatible = "usb0955,cf11";
@@ -414,6 +484,34 @@
 		reg = <1 1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		midplane_u2_ssd0_i2c: channel@1 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u2_ssd1_i2c: channel@2 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u2_ssd2_i2c: channel@3 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <3>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		midplane_u2_ssd3_i2c: channel@4 {
+			compatible = "nvidia,lstp-i2c";
+			reg = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
 
 		midplane_u2_gpio: channel@5 {
 			compatible = "nvidia,lstp-gpio";
