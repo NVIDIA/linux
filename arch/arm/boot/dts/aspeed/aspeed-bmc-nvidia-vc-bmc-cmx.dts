@@ -12,6 +12,7 @@
 	aliases {
 		serial2 = &uart3;
 		serial4 = &uart5;
+		spi0 = &fmcraw;
 
 		i2c132 = &osfp_u3_cp2112_i2c;
 		i2c133 = &osfp_u59_cx0_i2c;
