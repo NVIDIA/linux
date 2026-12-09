@@ -113,8 +113,17 @@
 &emmc {
 	status = "okay";
 	non-removable;
-	pinctrl-0 = <&pinctrl_emmcg8_default>;
+	pinctrl-0 = <&pinctrl_emmcg8_default &pinctrl_emmc_drive>;
 	bus-width = <8>;
 	mmc-hs200-1_8v;
 	max-frequency = <200000000>;
+};
+
+&pinctrl0 {
+	pinctrl_emmc_drive: emmc-drive {
+		/* P4102 eMMC CLK, CMD and DAT[7:0] */
+		pins = "AC14", "AE15", "AD14", "AE14", "AF14",
+		       "AB13", "AF13", "AC13", "AD13", "AE13";
+		drive-strength = <5>;
+	};
 };
