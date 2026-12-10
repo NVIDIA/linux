@@ -334,6 +334,17 @@ config GPIO_FANOUT
 	  needs multiple physical pins toggled together (e.g. eMMC RST#
 	  across board revisions).
 
+config GPIO_FANOUT_KUNIT_TEST
+	tristate "KUnit tests for GPIO fan-out" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	depends on GPIO_FANOUT=y
+	default KUNIT_ALL_TESTS
+	help
+	  Test the GPIO fan-out driver with a mock backing controller.
+	  The suite checks successful writes and cached reads, and verifies
+	  that a failed write does not prevent attempts on other lines.
+	  No GPIO hardware is required.
+
 config GPIO_GE_FPGA
 	bool "GE FPGA based GPIO"
 	depends on GE_FPGA || COMPILE_TEST

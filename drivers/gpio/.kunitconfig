@@ -1,0 +1,8 @@
+CONFIG_KUNIT=y
+CONFIG_OF=y
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_FANOUT=y
+CONFIG_GPIO_FANOUT_KUNIT_TEST=y
+# The BMC kernel links the Aspeed ARA driver, which uses I2C slave support.
+CONFIG_I2C=y
+CONFIG_I2C_SLAVE=y
