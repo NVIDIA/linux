@@ -61,6 +61,11 @@
 		i2c67	= &e1s_ssd7_i2c;
 
 		i2c70	= &i2c70;
+
+		i2c73 = &gpu0_cp2112_i2c;
+		i2c74 = &c2_gpu1_cp2112_i2c;
+		/* C1 and C2 GPU1 ports are mutually exclusive. */
+		i2c074 = &c1_gpu1_cp2112_i2c;
 	};
 
 	chosen {
@@ -509,6 +514,37 @@
                 };
                 hub@3 {
                     reg = <3>;
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    device@1 {
+                        reg = <1>;
+                        #address-cells = <1>;
+                        #size-cells = <0>;
+
+                        interface@1 {
+                            reg = <1 1>;
+
+                            gpu0_cp2112_i2c: i2c {
+                                #address-cells = <1>;
+                                #size-cells = <0>;
+                            };
+                        };
+                    };
+                    device@4 {
+                        reg = <4>;
+                        #address-cells = <1>;
+                        #size-cells = <0>;
+
+                        interface@1 {
+                            reg = <1 1>;
+
+                            c1_gpu1_cp2112_i2c: i2c {
+                                #address-cells = <1>;
+                                #size-cells = <0>;
+                            };
+                        };
+                    };
                     hub@2 {
                         reg = <2>;
                         bf4_u122_cp2112: device@2 {
@@ -542,6 +578,29 @@
             reg = <3>;
             hub@1 {
                 reg = <1>;
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                hub@3 {
+                    reg = <3>;
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    device@1 {
+                        reg = <1>;
+                        #address-cells = <1>;
+                        #size-cells = <0>;
+
+                        interface@1 {
+                            reg = <1 1>;
+
+                            c2_gpu1_cp2112_i2c: i2c {
+                                #address-cells = <1>;
+                                #size-cells = <0>;
+                            };
+                        };
+                    };
+                };
                 hub@2 {
                     reg = <2>;
                     device@2 {
