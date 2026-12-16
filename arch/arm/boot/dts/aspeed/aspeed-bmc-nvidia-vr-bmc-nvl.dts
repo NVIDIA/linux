@@ -115,9 +115,13 @@
 	// eMMC HW reset sequencer. Pulses EMMC_RST_L-O (GPIO Y3) before
 	// every mmc card init so the kernel-side mmc subsystem starts
 	// from a known idle state. Required for kdump capture kernel.
+	// Open-drain: Y3 is a 3.3V GPIO wired to the 1.8V eMMC RST_n with
+	// only a 1.8V pull-up and no level shifter. Driving it high would
+	// back-feed the 1V8_EMMC rail, so release it and let the pull-up
+	// set the deasserted level.
 	mmc_pwrseq: mmc-pwrseq {
 		compatible = "mmc-pwrseq-emmc";
-		reset-gpios = <&gpio0 ASPEED_GPIO(Y, 3) GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio0 ASPEED_GPIO(Y, 3) (GPIO_ACTIVE_LOW | GPIO_OPEN_DRAIN)>;
 	};
 };
 
